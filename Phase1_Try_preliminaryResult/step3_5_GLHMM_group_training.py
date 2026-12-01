@@ -11,7 +11,7 @@ from glhmm import glhmm, io
 
 data_root = r"C:\Users\pipo\Datasets-Docs\Multimodal Dataset for Mixed Emotion Recognition\preprocessed_GLHMM"
 
-save_dir = os.path.join(data_root, "GLHMM_Group_K4_noPCA_05sec_fullCov")  ## change this for output
+save_dir = os.path.join(data_root, "GLHMM_Group_K4_noPCA_newFeat")  ## change this for output
 os.makedirs(save_dir, exist_ok=True)
 
 subject_files = sorted(
@@ -19,7 +19,7 @@ subject_files = sorted(
         os.path.join(
             data_root,
             "*",
-            "DMER_GLHMM_features_05sec.npz" ## change this for input
+            "DMER_GLHMM_features_new.npz" ## change this for input
         )
     )
 )
@@ -36,7 +36,7 @@ print("X shape:", X.shape)
 print("Y shape:", Y.shape)
 print("Indices shape:", indices.shape)
 
-assert X.shape[1] == 5
+assert X.shape[1] == 4
 assert Y.shape[1] == 90
 assert indices.shape[0] == len(subject_files) * 32
 assert indices[-1, 1] == len(Y)
@@ -51,9 +51,9 @@ hmm = glhmm.glhmm(
     K=K,
     # covtype="diag",
     covtype="full",
-    model_mean="state",
+    model_mean="no",
     model_beta="state",
-    dirichlet_diag=5
+    dirichlet_diag=10
 )
 
 # =========================
@@ -63,7 +63,7 @@ hmm = glhmm.glhmm(
 train_options = {
     "cyc": 300,
     "tol": 1e-4,
-    "initrep": 3,
+    "initrep": 5,
     "serial": True,
     "deactivate_states": False,
     "verbose": True,

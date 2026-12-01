@@ -3,23 +3,24 @@ import scipy.io as sio
 import numpy as np
 import os
 import pandas as pd
-from scipy.signal import welch
+from scipy.signal import welch, butter, sosfiltfilt
+import neurokit2 as nk
 
 
 path = r"C:\Users\pipo\Datasets-Docs\Multimodal Dataset for Mixed Emotion Recognition\Aligned_data_001"
 files = os.listdir(path)
 
 save_path = r"C:\Users\pipo\Datasets-Docs\Multimodal Dataset for Mixed Emotion Recognition\preprocessed_GLHMM"
-save_name = "DMER_GLHMM_features.npz"  # Don't forget to change the name of the file if you change the features or preprocessing steps
+save_name = "DMER_GLHMM_features_new.npz"  # Don't forget to change the name of the file if you change the features or preprocessing steps
 
 # =========================
 # SETTINGS
 # =========================
 eeg_window = 4  # seconds
-gsr_window = 5
-ppg_window = 8
+gsr_window = 4
+ppg_window = 4
 
-step = 1  # second
+step = 0.5  # second
 
 freq_bands = {
     "Delta": (1, 4),
@@ -88,7 +89,7 @@ for i in files:
             behave_PANAS_trials.append(PANAS_trial)
             
 
-        # =========================
+       # =========================
         # FEATURE STORAGE
         # =========================
         eeg_features = []
@@ -108,37 +109,130 @@ for i in files:
             gsr_trial = gsr_trials[vid]
             ppg_trial = ppg_trials[vid]
 
-            # Common duration for this trial
+            # Common duration
             duration = int(min(
                 eeg_trial.shape[1] / fs_eeg,
                 gsr_trial.shape[1] / fs_gsr,
                 ppg_trial.shape[1] / fs_ppg
             ))
 
-            # Align the ends of the three recordings
+            # Align ends of recordings
             eeg_trial = eeg_trial[:, -duration * fs_eeg:]
             gsr_trial = gsr_trial[:, -duration * fs_gsr:]
             ppg_trial = ppg_trial[:, -duration * fs_ppg:]
+
+            # ==========================================
+            # PREPROCESS GSR - ONCE PER TRIAL
+            # ==========================================
+
+            gsr_raw = gsr_trial[0].astype(float)
+
+            # Low-pass filter appropriate for fs_gsr = 4 Hz
+            sos = butter(
+                2,
+                1.0,
+                btype="lowpass",
+                fs=fs_gsr,
+                output="sos"
+            )
+
+            gsr_clean = sosfiltfilt(sos, gsr_raw)
+
+            # Separate tonic SCL and phasic SCR components
+            gsr_components = nk.eda_phasic(
+                gsr_clean,
+                sampling_rate=fs_gsr,
+                method="highpass"
+            )
+
+            gsr_tonic = gsr_components["EDA_Tonic"].to_numpy()
+            gsr_phasic = gsr_components["EDA_Phasic"].to_numpy()
+
+            # Detect SCR peaks across the entire trial
+            # scr_signals, scr_info = nk.eda_peaks(
+            #     gsr_phasic,
+            #     sampling_rate=fs_gsr,
+            #     amplitude_min=0.1
+            # )
+
+            # scr_peak_samples = np.flatnonzero(
+            #     scr_signals["SCR_Peaks"].to_numpy() == 1
+            # )
+
+            # scr_amplitudes = (
+            #     scr_signals["SCR_Amplitude"]
+            #     .to_numpy()[scr_peak_samples]
+            # )
+
+            # ==========================================
+            # PREPROCESS PPG - ONCE PER TRIAL
+            # ==========================================
+
+            ppg_raw = ppg_trial[0].astype(float)
+
+            # Clean PPG signal
+            ppg_clean = nk.ppg_clean(
+                ppg_raw,
+                sampling_rate=fs_ppg
+            )
+
+            # Detect systolic peaks
+            ppg_info = nk.ppg_findpeaks(
+                ppg_clean,
+                sampling_rate=fs_ppg
+            )
+
+            ppg_peak_samples = np.asarray(
+                ppg_info["PPG_Peaks"],
+                dtype=int
+            )
+
+            # Calculate pulse amplitudes:
+            # systolic peak - preceding interbeat trough
+            pulse_amplitudes = []
+
+            for i in range(1, len(ppg_peak_samples)):
+
+                previous_peak = ppg_peak_samples[i - 1]
+                current_peak = ppg_peak_samples[i]
+
+                trough = np.min(
+                    ppg_clean[previous_peak:current_peak + 1]
+                )
+
+                amplitude = ppg_clean[current_peak] - trough
+
+                pulse_amplitudes.append(amplitude)
+
+            pulse_amplitudes = np.asarray(pulse_amplitudes)
+
+            # Amplitude associated with the second peak
+            pulse_amplitude_samples = ppg_peak_samples[1:]
+
+            # ==========================================
+            # FEATURE EXTRACTION
+            # ==========================================
 
             eeg_fea_trial = []
             gsr_fea_trial = []
             ppg_fea_trial = []
 
-            # First valid time point = 8 seconds
-            
-            for t in np.arange(
+            times = np.arange(
                 max(eeg_window, gsr_window, ppg_window),
-                duration + step / 2, step):
+                duration + step / 2,
+                step
+            )
+
+            for t in times:
 
                 # =========================
                 # EEG FEATURES
                 # =========================
 
-                eeg_seg = eeg_trial[
-                    :,
-                    int(round((t - eeg_window) * fs_eeg)):
-                    int(round(t * fs_eeg))
-                ]
+                eeg_start = int(round((t - eeg_window) * fs_eeg))
+                eeg_end = int(round(t * fs_eeg))
+
+                eeg_seg = eeg_trial[:, eeg_start:eeg_end]
 
                 freqs, psd = welch(
                     eeg_seg,
@@ -167,83 +261,141 @@ for i in files:
                 # =========================
                 # GSR FEATURES
                 # =========================
-                
-                
-                gsr_seg = gsr_trial[
-                    0,
-                    int(round((t - gsr_window) * fs_gsr)):
-                    int(round(t * fs_gsr))
-                ]
 
-                gsr_mean = np.mean(gsr_seg)
-                gsr_std = np.std(gsr_seg)
+                gsr_start = int(round((t - gsr_window) * fs_gsr))
+                gsr_end = int(round(t * fs_gsr))
 
-                gsr_slope = (
-                    (gsr_seg[-1] - gsr_seg[0])
-                    / ((len(gsr_seg) - 1) / fs_gsr)
+                tonic_seg = gsr_tonic[gsr_start:gsr_end]
+                phasic_seg = gsr_phasic[gsr_start:gsr_end]
+
+                # 1. Tonic SCL
+                scl_mean = np.mean(tonic_seg)
+
+                # 2. SCR amplitude (maximum detected event amplitude)
+                # scr_mask = (
+                #     (scr_peak_samples >= gsr_start) &
+                #     (scr_peak_samples < gsr_end)
+                # )
+
+                # if np.any(scr_mask):
+                #     scr_amplitude = np.max(
+                #         scr_amplitudes[scr_mask]
+                #     )
+                # else:
+                #     scr_amplitude = 0.0
+                    
+                # 3. Continuous positive phasic activity
+                phasic_activity = np.mean(
+                    np.maximum(phasic_seg, 0)
                 )
 
+
                 gsr_fea_trial.append([
-                    gsr_mean,
-                    gsr_std,
-                    gsr_slope
+                    scl_mean,
+                    phasic_activity
                 ])
 
                 # =========================
                 # PPG FEATURES
                 # =========================
 
-                ppg_seg = ppg_trial[
-                    0,
-                    int(round((t - ppg_window) * fs_ppg)):
-                    int(round(t * fs_ppg))
-                ]
+                ppg_start = int(round((t - ppg_window) * fs_ppg))
+                ppg_end = int(round(t * fs_ppg))
 
-                ppg_std = np.std(ppg_seg)
-
-                # Estimate pulse rate from spectral peak
-                f_ppg, psd_ppg = welch(
-                    ppg_seg,
-                    fs=fs_ppg,
-                    nperseg=len(ppg_seg),
-                    nfft=4096
+                # Select systolic peaks inside window
+                ppg_mask = (
+                    (ppg_peak_samples >= ppg_start) &
+                    (ppg_peak_samples < ppg_end)
                 )
 
-                # Approximate 42–180 beats/min
-                mask = (f_ppg >= 0.7) & (f_ppg <= 3.0)
+                window_peaks = ppg_peak_samples[ppg_mask]
 
-                peak_freq = f_ppg[mask][
-                    np.argmax(psd_ppg[mask])
-                ]
+                # 1. HEART RATE
+                if len(window_peaks) >= 3:
 
-                pulse_rate = peak_freq * 60
+                    ibi = np.diff(window_peaks) / fs_ppg
+
+                    # Keep intervals corresponding to 40-180 BPM
+                    ibi = ibi[
+                        (ibi >= 60 / 180) &
+                        (ibi <= 60 / 40)
+                    ]
+
+                    if len(ibi) > 0:
+                        heart_rate = 60 / np.mean(ibi)
+                    else:
+                        heart_rate = np.nan
+
+                else:
+                    heart_rate = np.nan
+
+                # 2. PULSE AMPLITUDE
+                amp_mask = (
+                    (pulse_amplitude_samples >= ppg_start) &
+                    (pulse_amplitude_samples < ppg_end)
+                )
+
+                window_amplitudes = pulse_amplitudes[amp_mask]
+
+                if len(window_amplitudes) > 0:
+                    pulse_amplitude = np.mean(window_amplitudes)
+                else:
+                    pulse_amplitude = np.nan
 
                 ppg_fea_trial.append([
-                    pulse_rate,
-                    ppg_std
+                    heart_rate,
+                    pulse_amplitude
                 ])
+
+            # =========================
+            # CONVERT FEATURES TO ARRAYS
+            # =========================
+
+            eeg_fea_trial = np.asarray(eeg_fea_trial, dtype=float)
+            gsr_fea_trial = np.asarray(gsr_fea_trial, dtype=float)
+            ppg_fea_trial = np.asarray(ppg_fea_trial, dtype=float)
+
+            # ==========================================
+            # HANDLE MISSING PPG FEATURES
+            # ==========================================
+            # Interpolate only WITHIN the current trial.
+            # Do not interpolate across different videos.
+
+            for col in range(ppg_fea_trial.shape[1]):
+
+                values = ppg_fea_trial[:, col]
+                valid = np.isfinite(values)
+
+                if not valid.any():
+                    raise ValueError(
+                        f"Trial {vid}: no valid PPG feature "
+                        f"in column {col}. Inspect PPG signal."
+                    )
+
+                if not valid.all():
+
+                    ppg_fea_trial[:, col] = np.interp(
+                        np.arange(len(values)),
+                        np.flatnonzero(valid),
+                        values[valid]
+                    )
 
             # =========================
             # STORE TRIAL FEATURES
             # =========================
-            eeg_features.append(np.array(eeg_fea_trial))
-            gsr_features.append(np.array(gsr_fea_trial))
-            ppg_features.append(np.array(ppg_fea_trial))
 
-            trial_lengths.append(len(eeg_fea_trial))
+            eeg_features.append(eeg_fea_trial)
+            gsr_features.append(gsr_fea_trial)
+            ppg_features.append(ppg_fea_trial)
 
-
-            feature_times.append(
-                np.arange(
-                    max(eeg_window, gsr_window, ppg_window),
-                    duration + step / 2,
-                    step
-                )
-            )
+            trial_lengths.append(len(times))
+            feature_times.append(times)
 
             trial_ids.append(
-                np.full(len(eeg_fea_trial), vid)
+                np.full(len(times), vid)
             )
+
+
 
         print("Feature extraction completed!")
             
@@ -285,7 +437,7 @@ for i in files:
         ])
 
         print("Indices:", indices.shape)
-        print(indices)
+        # print(indices)
         
         # Labeling for each trial
         trial_labels = np.array(
