@@ -27,13 +27,13 @@ DATA_ROOT = Path(
     r"E:\MED_dataset"
 )
 ALIGNED_ROOT = DATA_ROOT / "Aligned_data_001"
-BEHAVIOR_ROOT = DATA_ROOT / "Raw_data_001"
+BEHAVIOR_ROOT = DATA_ROOT / "behave_data"
 SAVE_ROOT = DATA_ROOT / "preprocessed_GLHMM"
-SAVE_NAME = "DMER_GLHMM_EEG_Hilbert_PPG_100Hz.npz"
+SAVE_NAME = "DMER_GLHMM_EEG_Hilbert_PPG_30Hz.npz"
 
 FS_EEG = 300
 FS_PPG = 100
-FS_TARGET = 100
+FS_TARGET = 30  
 EEG_BAND_HZ = (1, 30)
 N_EEG_CHANNELS = 18
 N_TRIALS = 32
@@ -161,7 +161,7 @@ def preprocess_eeg(eeg_ch_by_time, trial_name):
 
 def load_behavior(subject_id):
     """Preserve the original behavior-to-video mapping (video IDs 0..31)."""
-    subject_folder = BEHAVIOR_ROOT / subject_id / subject_id
+    subject_folder = BEHAVIOR_ROOT / f"behave_GLHMM_subject_{subject_id}"
     behavioral_data = {
         "VAD": pd.read_csv(
             subject_folder / "Arousal_Valence.csv", header=None
@@ -184,7 +184,7 @@ def process_subject(subject_id):
     mat_path = ALIGNED_ROOT / subject_id / "datas.mat"
     data = sio.loadmat(mat_path)
     eeg, ppg = data["eeg_datas"], data["ppg_datas"]
-    # behavior = load_behavior(subject_id)
+    behavior = load_behavior(subject_id)
 
     eeg_envelopes_by_trial = []
     ppg_features_by_trial = []
@@ -198,30 +198,105 @@ def process_subject(subject_id):
         eeg_trial = eeg[:N_EEG_CHANNELS, eeg[-2, :] == vid]
         ppg_trial = ppg[0, ppg[-2, :] == vid]
 
-        # Keep only the common duration, using the aligned END of each trial.
-        # EEG is 300 Hz and PPG is 100 Hz, so EEG needs exactly 3 samples
-        # for every PPG sample. This avoids fractional-sample drift.
-        n_common = min(eeg_trial.shape[1] // 3, ppg_trial.shape[0])
-        trim = int(round(EDGE_TRIM_SECONDS * FS_TARGET))
-        if n_common <= 2 * trim + 3 * FS_TARGET:
-            raise ValueError(f"{trial_name}: insufficient common recording")
+        # n_common = min(eeg_trial.shape[1] // 3, ppg_trial.shape[0])
+        # trim = int(round(EDGE_TRIM_SECONDS * FS_TARGET))
+        # if n_common <= 2 * trim + 3 * FS_TARGET:
+        #     raise ValueError(f"{trial_name}: insufficient common recording")
 
-        eeg_aligned = eeg_trial[:, -n_common * 3 :]
+        # eeg_aligned = eeg_trial[:, -n_common * 3 :]
+        # ppg_aligned = ppg_trial[-n_common:]
+
+        # eeg_envelope = preprocess_eeg(eeg_aligned, trial_name)
+        # ppg_features, qc = extract_ppg_features(ppg_aligned, trial_name)
+
+        # if len(eeg_envelope) != n_common or len(ppg_features) != n_common:
+        #     raise ValueError(
+        #         f"{trial_name}: EEG and PPG lengths disagree after processing: "
+        #         f"{len(eeg_envelope)} vs {len(ppg_features)} (expected {n_common})"
+        #     )
+
+        # if trim:
+        #     eeg_envelope = eeg_envelope[trim:-trim]
+        #     ppg_features = ppg_features[trim:-trim]
+        # times_s = np.arange(trim, n_common - trim) / FS_TARGET
+        
+        
+        # =========================
+        # ALIGN ORIGINAL RECORDINGS
+        # =========================
+
+        n_common = min(
+            eeg_trial.shape[1] // 3,
+            ppg_trial.shape[0]
+        )
+
+        eeg_aligned = eeg_trial[:, -n_common * 3:]
         ppg_aligned = ppg_trial[-n_common:]
 
-        eeg_envelope = preprocess_eeg(eeg_aligned, trial_name)
-        ppg_features, qc = extract_ppg_features(ppg_aligned, trial_name)
+        # =========================
+        # EEG HILBERT ENVELOPE
+        # =========================
 
-        if len(eeg_envelope) != n_common or len(ppg_features) != n_common:
+        # 300 Hz -> FS_TARGET
+        eeg_envelope = preprocess_eeg(
+            eeg_aligned, trial_name
+        )
+
+        # =========================
+        # PPG FEATURE EXTRACTION
+        # =========================
+
+        # Extract HR and pulse amplitude at original 100 Hz
+        ppg_features_100hz, qc = extract_ppg_features(
+            ppg_aligned, trial_name
+        )
+
+        # =========================
+        # COMMON TARGET TIMELINE
+        # =========================
+
+        n_target = len(eeg_envelope)
+
+        times_ppg = np.arange(
+            len(ppg_features_100hz)
+        ) / FS_PPG
+
+        times_target = np.arange(
+            n_target
+        ) / FS_TARGET
+
+        # Interpolate PPG features onto the EEG timeline
+        ppg_features = np.column_stack([
+            np.interp(
+                times_target,
+                times_ppg,
+                ppg_features_100hz[:, col]
+            )
+            for col in range(ppg_features_100hz.shape[1])
+        ])
+
+        # =========================
+        # REMOVE EDGE ARTIFACTS
+        # =========================
+
+        trim = int(round(EDGE_TRIM_SECONDS * FS_TARGET))
+
+        if n_target <= 2 * trim + 3 * FS_TARGET:
             raise ValueError(
-                f"{trial_name}: EEG and PPG lengths disagree after processing: "
-                f"{len(eeg_envelope)} vs {len(ppg_features)} (expected {n_common})"
+                f"{trial_name}: insufficient common recording"
             )
 
         if trim:
             eeg_envelope = eeg_envelope[trim:-trim]
             ppg_features = ppg_features[trim:-trim]
-        times_s = np.arange(trim, n_common - trim) / FS_TARGET
+            times_target = times_target[trim:-trim]
+
+        times_s = times_target
+
+        # Validate alignment
+        assert len(eeg_envelope) == len(ppg_features)
+        assert len(eeg_envelope) == len(times_s)
+
 
         eeg_envelopes_by_trial.append(eeg_envelope)
         ppg_features_by_trial.append(ppg_features)
@@ -277,9 +352,9 @@ def process_subject(subject_id):
         emotion_labels=emotion_labels,
         trial_labels=trial_labels,
         video_ids=video_ids,
-        # VAD=behavior["VAD"],
-        # Emotion=behavior["Emotion"],
-        # PANAS=behavior["PANAS"],
+        VAD=behavior["VAD"],
+        Emotion=behavior["Emotion"],
+        PANAS=behavior["PANAS"],
         
         # Extra reproducibility / quality-control metadata.
         X_feature_names=np.array(["heart_rate_bpm", "ppg_pulse_amplitude_au"]),
@@ -304,8 +379,10 @@ def process_subject(subject_id):
 
 
 def main():
-    if FS_EEG != 3 * FS_TARGET or FS_PPG != FS_TARGET:
-        raise ValueError("Alignment code assumes EEG=300 Hz and PPG=100 Hz")
+    if FS_EEG != 300 or FS_PPG != 100:
+        raise ValueError("Original EEG must be 300 Hz and PPG must be 100 Hz")
+    if not 0 < FS_TARGET <= FS_PPG:
+        raise ValueError("Invalid target sampling frequency")
     for subject_folder in sorted(ALIGNED_ROOT.iterdir(), key=lambda p: p.name):
         if not subject_folder.is_dir() or subject_folder.name in SKIP_SUBJECTS:
             continue
