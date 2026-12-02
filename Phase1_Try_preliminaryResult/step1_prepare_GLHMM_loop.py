@@ -41,9 +41,9 @@ for i in files:
         data = sio.loadmat(path_data + r"\datas.mat")
 
         # Behavioral data loading
-        path_behave_VAD = f"C:\\Users\\pipo\\Datasets-Docs\\Multimodal Dataset for Mixed Emotion Recognition\\Raw_data_001\\{subject_id}\\{subject_id}\\Arousal_Valence.csv"
-        path_behave_Emotion = f"C:\\Users\\pipo\\Datasets-Docs\\Multimodal Dataset for Mixed Emotion Recognition\\Raw_data_001\\{subject_id}\\{subject_id}\\Emotions.csv"
-        path_behave_PANAS = f"C:\\Users\\pipo\\Datasets-Docs\\Multimodal Dataset for Mixed Emotion Recognition\\Raw_data_001\\{subject_id}\\{subject_id}\\Panas.csv"
+        path_behave_VAD = f"C:\\Users\\pipo\\Datasets-Docs\\Multimodal Dataset for Mixed Emotion Recognition\\behave_data\\behave_GLHMM_subject_{subject_id}\\Arousal_Valence.csv"
+        path_behave_Emotion = f"C:\\Users\\pipo\\Datasets-Docs\\Multimodal Dataset for Mixed Emotion Recognition\\behave_data\\behave_GLHMM_subject_{subject_id}\\Emotions.csv"
+        path_behave_PANAS = f"C:\\Users\\pipo\\Datasets-Docs\\Multimodal Dataset for Mixed Emotion Recognition\\behave_data\\behave_GLHMM_subject_{subject_id}\\Panas.csv"
 
         eeg = data["eeg_datas"]
         gsr = data["gsr_datas"]
