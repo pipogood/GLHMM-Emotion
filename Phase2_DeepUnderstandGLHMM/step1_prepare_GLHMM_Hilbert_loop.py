@@ -23,8 +23,8 @@ from glhmm import preproc
 
 # ------------------------- USER SETTINGS -------------------------
 DATA_ROOT = Path(
-    # r"C:\Users\pipo\Datasets-Docs\Multimodal Dataset for Mixed Emotion Recognition"
-    r"E:\MED_dataset"
+    r"C:\Users\pipo\Datasets-Docs\Multimodal Dataset for Mixed Emotion Recognition"
+    # r"E:\MED_dataset"
 )
 ALIGNED_ROOT = DATA_ROOT / "Aligned_data_001"
 BEHAVIOR_ROOT = DATA_ROOT / "behave_data"
