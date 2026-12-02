@@ -11,7 +11,7 @@ from glhmm import glhmm, io
 
 data_root = r"C:\Users\pipo\Datasets-Docs\Multimodal Dataset for Mixed Emotion Recognition\preprocessed_GLHMM"
 
-save_dir = os.path.join(data_root, "GLHMM_Group_K4_noPCA_newFeat")  ## change this for output
+save_dir = os.path.join(data_root, "GLHMM_Group_K5_noPCA_newFeat")  ## change this for output
 os.makedirs(save_dir, exist_ok=True)
 
 subject_files = sorted(
@@ -45,7 +45,7 @@ assert indices[-1, 1] == len(Y)
 # CREATE GROUP MODEL
 # =========================
 
-K = 4
+K = 5
 
 hmm = glhmm.glhmm(
     K=K,
@@ -53,7 +53,7 @@ hmm = glhmm.glhmm(
     covtype="full",
     model_mean="no",
     model_beta="state",
-    dirichlet_diag=10
+    # dirichlet_diag=10
 )
 
 # =========================
@@ -61,10 +61,10 @@ hmm = glhmm.glhmm(
 # =========================
 
 train_options = {
-    "cyc": 300,
-    "tol": 1e-4,
-    "initrep": 5,
-    "serial": True,
+    "cyc": 500,
+    # "tol": 1e-4,
+    "initrep": 10,
+    # "serial": True,
     "deactivate_states": False,
     "verbose": True,
     "gpu_acceleration": 0
