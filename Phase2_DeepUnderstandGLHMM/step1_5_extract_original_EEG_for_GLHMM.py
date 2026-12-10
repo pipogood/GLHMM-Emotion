@@ -9,8 +9,8 @@ import numpy as np
 import scipy.io as sio
 
 # ------------------------- USER SETTINGS -------------------------
-DATA_ROOT = Path(r"C:\Users\pipo\Datasets-Docs\Multimodal Dataset for Mixed Emotion Recognition")
-# DATA_ROOT = Path(r"E:\MED_dataset")
+# DATA_ROOT = Path(r"C:\Users\pipo\Datasets-Docs\Multimodal Dataset for Mixed Emotion Recognition")
+DATA_ROOT = Path(r"E:\MED_dataset")
 FEATURE_NAME = "DMER_GLHMM_EEG_Hilbert_PPG_30Hz.npz"
 SAVE_NAME = "DMER_GLHMM_Original_EEG_300Hz.npz"
 FS_EEG = 300
