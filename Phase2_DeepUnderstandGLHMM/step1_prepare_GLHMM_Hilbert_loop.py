@@ -1,7 +1,8 @@
-"""Prepare the DMER EEG/PPG data for a GLHMM at 100 samples/second.
+"""Prepare DMER EEG/PPG data at a configurable common sampling rate.
 
-Y: 18 EEG 1--30 Hz Hilbert *amplitude* envelopes at 100 Hz.
-X: PPG-derived instantaneous heart rate and pulse amplitude at 100 Hz.
+Y: 18 band-pass-filtered EEG channels, with optional Hilbert amplitude extraction.
+X: PPG-derived instantaneous heart rate and pulse amplitude.
+Both outputs are resampled/aligned to FS_TARGET. EEG standardization is optional.
 
 Each video is processed independently, with the original 32-video ordering.
 Time points are aligned using the ends of the pre-aligned recordings, as in
@@ -23,26 +24,55 @@ from glhmm import preproc
 
 # ------------------------- USER SETTINGS -------------------------
 DATA_ROOT = Path(
-    r"C:\Users\pipo\Datasets-Docs\Multimodal Dataset for Mixed Emotion Recognition"
-    # r"E:\MED_dataset"
+    # r"C:\Users\pipo\Datasets-Docs\Multimodal Dataset for Mixed Emotion Recognition"
+    r"E:\MED_dataset"
 )
 ALIGNED_ROOT = DATA_ROOT / "Aligned_data_001"
 BEHAVIOR_ROOT = DATA_ROOT / "behave_data"
 SAVE_ROOT = DATA_ROOT / "preprocessed_GLHMM"
-SAVE_NAME = "DMER_GLHMM_EEG_Hilbert_PPG_30Hz.npz"
 
 FS_EEG = 300
 FS_PPG = 100
-FS_TARGET = 30
-EEG_BAND_HZ = (1, 30)
+FS_TARGET = 100
+EEG_BAND_HZ = (7, 15)
+USE_HILBERT = False      # True: amplitude envelope; False: filtered EEG waveform
+STANDARDISE_EEG = True   # False: keep EEG in original units (no z-score)
+# For waveform EEG with a 1–30 Hz passband, set FS_TARGET = 100.
+# For Hilbert envelopes, FS_TARGET = 30 or 100 is supported.
 N_EEG_CHANNELS = 18
 N_TRIALS = 32
 SKIP_SUBJECTS = {"2", "35"}  # Subjects with missing data in the original script
 
 MIN_HR_BPM = 40.0
 MAX_HR_BPM = 180.0
-EDGE_TRIM_SECONDS = 2.0  # Remove filter/Hilbert edges; set to 0 to retain all
+EDGE_TRIM_SECONDS = 2.0  # Reduce filter/resampling (and optional Hilbert) edge effects
 PPG_GAP_WARNING_SECONDS = 4.0
+
+
+def make_save_name():
+    """Keep the original Hilbert filename; distinguish other configurations."""
+    mode = "Hilbert" if USE_HILBERT else "Bandpass"
+    suffix = "" if STANDARDISE_EEG else "_Unscaled"
+    return f"DMER_GLHMM_EEG_{mode}_PPG_{FS_TARGET}_Alpha_Hz{suffix}.npz"
+
+
+def validate_settings():
+    if FS_EEG != 300 or FS_PPG != 100:
+        raise ValueError("Original EEG must be 300 Hz and PPG must be 100 Hz")
+    if not isinstance(FS_TARGET, (int, np.integer)) or not 0 < FS_TARGET <= FS_PPG:
+        raise ValueError("FS_TARGET must be a positive integer at most 100 Hz")
+    low, high = EEG_BAND_HZ
+    if not 0 < low < high < FS_EEG / 2:
+        raise ValueError("EEG_BAND_HZ must be inside the original EEG Nyquist range")
+    if not USE_HILBERT and high >= FS_TARGET / 2:
+        raise ValueError(
+            f"Waveform mode cannot retain {EEG_BAND_HZ} Hz EEG at {FS_TARGET} Hz. "
+            f"Set FS_TARGET above {2 * high:g} Hz (e.g. 100 Hz for 1–30 Hz EEG), "
+            "or reduce EEG_BAND_HZ. Leave margin for the anti-alias filter."
+        )
+
+
+SAVE_NAME = make_save_name()
 
 
 def extract_ppg_features(ppg_raw, trial_name):
@@ -126,14 +156,13 @@ def extract_ppg_features(ppg_raw, trial_name):
 
 
 def preprocess_eeg(eeg_ch_by_time, trial_name):
-    """Call GLHMM to band-pass, compute Hilbert amplitude, downsample to 100 Hz.
+    """Band-pass, optionally extract Hilbert amplitude, and resample via GLHMM.
 
-    IMPORTANT: glhmm's `onpower=True` computes abs(hilbert(...)), i.e. the
-    amplitude envelope, NOT squared amplitude (power).
-
-    Set standardise=False here to retain *between-video* amplitude differences;
-    EEG features are z-scored across all 32 videos later, once per subject.
+    onpower=True computes abs(hilbert(...)), not squared power.
+    onpower=False preserves the filtered EEG waveform.
+    Optional EEG standardization is performed across all trials later.
     """
+    validate_settings()
     eeg_time_by_ch = np.array(eeg_ch_by_time.T, dtype=float, copy=True)
     if eeg_time_by_ch.shape[1] != N_EEG_CHANNELS:
         raise ValueError(f"{trial_name}: expected {N_EEG_CHANNELS} EEG channels")
@@ -141,22 +170,22 @@ def preprocess_eeg(eeg_ch_by_time, trial_name):
         raise ValueError(f"{trial_name}: EEG contains NaN/Inf")
 
     indices = np.array([[0, len(eeg_time_by_ch)]], dtype=int)
-    envelope, new_indices, _log = preproc.preprocess_data(
+    processed, new_indices, _log = preproc.preprocess_data(
         data=eeg_time_by_ch,
         indices=indices,
         fs=FS_EEG,
         filter=EEG_BAND_HZ,
-        onpower=True,
+        onpower=USE_HILBERT,
         downsample=FS_TARGET,
         standardise=False,
     )
-    if envelope.shape[1] != N_EEG_CHANNELS:
+    if processed.shape[1] != N_EEG_CHANNELS:
         raise ValueError(f"{trial_name}: EEG channel count changed unexpectedly")
-    if not np.array_equal(new_indices, [[0, len(envelope)]]):
+    if not np.array_equal(new_indices, [[0, len(processed)]]):
         raise ValueError(f"{trial_name}: unexpected GLHMM trial indices")
-    if not np.isfinite(envelope).all():
-        raise ValueError(f"{trial_name}: EEG envelopes contain NaN/Inf")
-    return envelope
+    if not np.isfinite(processed).all():
+        raise ValueError(f"{trial_name}: Processed EEG contains NaN/Inf")
+    return processed
 
 
 def load_behavior(subject_id):
@@ -186,7 +215,7 @@ def process_subject(subject_id):
     eeg, ppg = data["eeg_datas"], data["ppg_datas"]
     behavior = load_behavior(subject_id)
 
-    eeg_envelopes_by_trial = []
+    eeg_processed_by_trial = []
     ppg_features_by_trial = []
     trial_lengths = []
     trial_ids = []
@@ -198,29 +227,6 @@ def process_subject(subject_id):
         eeg_trial = eeg[:N_EEG_CHANNELS, eeg[-2, :] == vid]
         ppg_trial = ppg[0, ppg[-2, :] == vid]
 
-        # n_common = min(eeg_trial.shape[1] // 3, ppg_trial.shape[0])
-        # trim = int(round(EDGE_TRIM_SECONDS * FS_TARGET))
-        # if n_common <= 2 * trim + 3 * FS_TARGET:
-        #     raise ValueError(f"{trial_name}: insufficient common recording")
-
-        # eeg_aligned = eeg_trial[:, -n_common * 3 :]
-        # ppg_aligned = ppg_trial[-n_common:]
-
-        # eeg_envelope = preprocess_eeg(eeg_aligned, trial_name)
-        # ppg_features, qc = extract_ppg_features(ppg_aligned, trial_name)
-
-        # if len(eeg_envelope) != n_common or len(ppg_features) != n_common:
-        #     raise ValueError(
-        #         f"{trial_name}: EEG and PPG lengths disagree after processing: "
-        #         f"{len(eeg_envelope)} vs {len(ppg_features)} (expected {n_common})"
-        #     )
-
-        # if trim:
-        #     eeg_envelope = eeg_envelope[trim:-trim]
-        #     ppg_features = ppg_features[trim:-trim]
-        # times_s = np.arange(trim, n_common - trim) / FS_TARGET
-        
-        
         # =========================
         # ALIGN ORIGINAL RECORDINGS
         # =========================
@@ -234,11 +240,11 @@ def process_subject(subject_id):
         ppg_aligned = ppg_trial[-n_common:]
 
         # =========================
-        # EEG HILBERT ENVELOPE
+        # EEG PREPROCESSING (OPTIONAL HILBERT)
         # =========================
 
         # 300 Hz -> FS_TARGET
-        eeg_envelope = preprocess_eeg(
+        eeg_processed = preprocess_eeg(
             eeg_aligned, trial_name
         )
 
@@ -255,7 +261,7 @@ def process_subject(subject_id):
         # COMMON TARGET TIMELINE
         # =========================
 
-        n_target = len(eeg_envelope)
+        n_target = len(eeg_processed)
 
         times_ppg = np.arange(
             len(ppg_features_100hz)
@@ -287,42 +293,50 @@ def process_subject(subject_id):
             )
 
         if trim:
-            eeg_envelope = eeg_envelope[trim:-trim]
+            eeg_processed = eeg_processed[trim:-trim]
             ppg_features = ppg_features[trim:-trim]
             times_target = times_target[trim:-trim]
 
         times_s = times_target
 
         # Validate alignment
-        assert len(eeg_envelope) == len(ppg_features)
-        assert len(eeg_envelope) == len(times_s)
+        assert len(eeg_processed) == len(ppg_features)
+        assert len(eeg_processed) == len(times_s)
 
 
-        eeg_envelopes_by_trial.append(eeg_envelope)
+        eeg_processed_by_trial.append(eeg_processed)
         ppg_features_by_trial.append(ppg_features)
-        trial_lengths.append(len(eeg_envelope))
-        trial_ids.append(np.full(len(eeg_envelope), vid, dtype=int))
+        trial_lengths.append(len(eeg_processed))
+        trial_ids.append(np.full(len(eeg_processed), vid, dtype=int))
         trial_times.append(times_s)
         ppg_qc.append(qc)
 
         print(
-            f"  Video {vid:02d}: {len(eeg_envelope)} samples, "
+            f"  Video {vid:02d}: {len(eeg_processed)} samples, "
             f"PPG beats={qc['detected_peaks']}, "
             f"valid IBIs={qc['valid_ibi_fraction']:.0%}"
         )
 
     # GLHMM conventions: Y = brain data, X = physiology regressors.
-    Y_raw = np.concatenate(eeg_envelopes_by_trial, axis=0)  # T x 18
+    Y_raw = np.concatenate(eeg_processed_by_trial, axis=0)  # T x 18
     X_raw = np.concatenate(ppg_features_by_trial, axis=0)  # T x 2
 
-    # Standardise once ACROSS TRIALS for this subject; GLHMM's per-trial
+    # Optionally standardise EEG once ACROSS TRIALS for this subject; per-trial
     # standardisation would discard potentially meaningful trial amplitude.
+    # PPG standardization remains unchanged.
     scaler_eeg = StandardScaler()
     scaler_ppg = StandardScaler()
-    Y_std = scaler_eeg.fit_transform(Y_raw)
+    if STANDARDISE_EEG:
+        Y_out = scaler_eeg.fit_transform(Y_raw)
+        y_mean, y_scale = scaler_eeg.mean_, scaler_eeg.scale_
+    else:
+        Y_out = Y_raw
+        # Identity scaling: Y * Y_scale + Y_mean recovers the processed EEG.
+        y_mean = np.zeros(N_EEG_CHANNELS)
+        y_scale = np.ones(N_EEG_CHANNELS)
     X_std = scaler_ppg.fit_transform(X_raw)
-    if not (np.isfinite(Y_std).all() and np.isfinite(X_std).all()):
-        raise ValueError(f"subject {subject_id}: non-finite standardized data")
+    if not (np.isfinite(Y_out).all() and np.isfinite(X_std).all()):
+        raise ValueError(f"subject {subject_id}: non-finite output data")
     if np.any(np.std(Y_raw, axis=0) == 0) or np.any(
         np.std(X_raw, axis=0) == 0
     ):
@@ -337,17 +351,17 @@ def process_subject(subject_id):
     video_ids = np.concatenate(trial_ids)
     sample_times_s = np.concatenate(trial_times)
 
-    assert len(X_std) == len(Y_std) == len(video_ids) == len(emotion_labels)
-    assert len(indices) == N_TRIALS and indices[-1, 1] == len(Y_std)
+    assert len(X_std) == len(Y_out) == len(video_ids) == len(emotion_labels)
+    assert len(indices) == N_TRIALS and indices[-1, 1] == len(Y_out)
 
     output_dir = SAVE_ROOT / f"subject_{subject_id}"
     output_dir.mkdir(parents=True, exist_ok=True)
-    output_file = output_dir / SAVE_NAME
+    output_file = output_dir / make_save_name()
     np.savez_compressed(
         output_file,
-        # Preserve the original main output keys, now at 100 Hz.
+        # Preserve the original main output keys at FS_TARGET.
         X=X_std,
-        Y=Y_std,
+        Y=Y_out,
         indices=indices,
         emotion_labels=emotion_labels,
         trial_labels=trial_labels,
@@ -358,11 +372,17 @@ def process_subject(subject_id):
         
         # Extra reproducibility / quality-control metadata.
         X_feature_names=np.array(["heart_rate_bpm", "ppg_pulse_amplitude_au"]),
-        Y_feature_names=np.array([f"eeg_envelope_ch{j+1}" for j in range(18)]),
+        Y_feature_names=np.array([
+            f"eeg_{'envelope' if USE_HILBERT else 'waveform'}_ch{j+1}"
+            for j in range(N_EEG_CHANNELS)
+        ]),
+        eeg_mode="hilbert_amplitude" if USE_HILBERT else "bandpass_waveform",
+        use_hilbert=USE_HILBERT,
+        eeg_standardised=STANDARDISE_EEG,
         X_mean=scaler_ppg.mean_,
         X_scale=scaler_ppg.scale_,
-        Y_mean=scaler_eeg.mean_,
-        Y_scale=scaler_eeg.scale_,
+        Y_mean=y_mean,
+        Y_scale=y_scale,
         sample_times_s=sample_times_s,
         sampling_rate_hz=FS_TARGET,
         eeg_band_hz=np.array(EEG_BAND_HZ),
@@ -375,14 +395,14 @@ def process_subject(subject_id):
             [q["max_valid_beat_gap_s"] for q in ppg_qc]
         ),
     )
-    print(f"Saved: {output_file} | X {X_std.shape} | Y {Y_std.shape}")
+    print(f"Saved: {output_file} | X {X_std.shape} | Y {Y_out.shape}")
 
 
 def main():
-    if FS_EEG != 300 or FS_PPG != 100:
-        raise ValueError("Original EEG must be 300 Hz and PPG must be 100 Hz")
-    if not 0 < FS_TARGET <= FS_PPG:
-        raise ValueError("Invalid target sampling frequency")
+    validate_settings()
+    print(f"EEG mode: {'Hilbert amplitude' if USE_HILBERT else 'Band-pass waveform'}")
+    print(f"Target rate: {FS_TARGET} Hz | EEG standardization: {STANDARDISE_EEG}")
+    print(f"Output filename: {make_save_name()}")
     for subject_folder in sorted(ALIGNED_ROOT.iterdir(), key=lambda p: p.name):
         if not subject_folder.is_dir() or subject_folder.name in SKIP_SUBJECTS:
             continue
