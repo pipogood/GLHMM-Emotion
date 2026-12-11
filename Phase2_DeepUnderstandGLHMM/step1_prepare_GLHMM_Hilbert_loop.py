@@ -24,8 +24,8 @@ from glhmm import preproc
 
 # ------------------------- USER SETTINGS -------------------------
 DATA_ROOT = Path(
-    # r"C:\Users\pipo\Datasets-Docs\Multimodal Dataset for Mixed Emotion Recognition"
-    r"E:\MED_dataset"
+    r"C:\Users\pipo\Datasets-Docs\Multimodal Dataset for Mixed Emotion Recognition"
+    # r"E:\MED_dataset"
 )
 ALIGNED_ROOT = DATA_ROOT / "Aligned_data_001"
 BEHAVIOR_ROOT = DATA_ROOT / "behave_data"
@@ -34,7 +34,7 @@ SAVE_ROOT = DATA_ROOT / "preprocessed_GLHMM"
 FS_EEG = 300
 FS_PPG = 100
 FS_TARGET = 100
-EEG_BAND_HZ = (7, 15)
+EEG_BAND_HZ = (1, 45)
 USE_HILBERT = False      # True: amplitude envelope; False: filtered EEG waveform
 STANDARDISE_EEG = True   # False: keep EEG in original units (no z-score)
 # For waveform EEG with a 1–30 Hz passband, set FS_TARGET = 100.
@@ -53,7 +53,7 @@ def make_save_name():
     """Keep the original Hilbert filename; distinguish other configurations."""
     mode = "Hilbert" if USE_HILBERT else "Bandpass"
     suffix = "" if STANDARDISE_EEG else "_Unscaled"
-    return f"DMER_GLHMM_EEG_{mode}_PPG_{FS_TARGET}_Alpha_Hz{suffix}.npz"
+    return f"DMER_GLHMM_EEG_{mode}_PPG_{FS_TARGET}Hz{suffix}.npz"
 
 
 def validate_settings():
